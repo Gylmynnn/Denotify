@@ -50,7 +50,74 @@ static int parse_actions(sd_bus_message *m, Notification *n)
     return sd_bus_message_exit_container(m);
 }
 
-/* "a{sv}": untuk sekarang hanya "urgency" yang dibaca, sisanya dilewati. */
+/* Hint bertipe string ("s" di dalam variant); tipe lain dilewati. */
+static int parse_string_hint(sd_bus_message *m, Notification *n,
+                             int (*set)(Notification *, const char *))
+{
+    char type;
+    const char *contents;
+    int r = sd_bus_message_peek_type(m, &type, &contents);
+
+    if (r < 0)
+        return r;
+    if (type != 'v' || strcmp(contents, "s") != 0)
+        return sd_bus_message_skip(m, "v");
+
+    const char *value = NULL;
+    r = sd_bus_message_read(m, "v", "s", &value);
+    if (r < 0)
+        return r;
+    return set(n, value);
+}
+
+/*
+ * image-data / image_data / icon_data: (iiibiiay) = lebar, tinggi, rowstride,
+ * has_alpha, bits_per_sample, channels, piksel. Data rusak diabaikan, bukan
+ * membuat seluruh Notify gagal. `legacy` (icon_data) tidak menimpa gambar yang ada.
+ */
+static int parse_image_data(sd_bus_message *m, Notification *n, bool legacy)
+{
+    char type;
+    const char *contents;
+    int r = sd_bus_message_peek_type(m, &type, &contents);
+
+    if (r < 0)
+        return r;
+    if (type != 'v' || strcmp(contents, "(iiibiiay)") != 0)
+        return sd_bus_message_skip(m, "v");
+
+    int width, height, rowstride, has_alpha, bits, channels;
+    const void *pixels = NULL;
+    size_t len = 0;
+
+    if ((r = sd_bus_message_enter_container(m, 'v', "(iiibiiay)")) < 0)
+        return r;
+    if ((r = sd_bus_message_enter_container(m, 'r', "iiibiiay")) < 0)
+        return r;
+    if ((r = sd_bus_message_read(m, "iiibii", &width, &height, &rowstride,
+                                 &has_alpha, &bits, &channels)) < 0)
+        return r;
+    if ((r = sd_bus_message_read_array(m, 'y', &pixels, &len)) < 0)
+        return r;
+    if ((r = sd_bus_message_exit_container(m)) < 0)
+        return r;
+    if ((r = sd_bus_message_exit_container(m)) < 0)
+        return r;
+
+    if (legacy && n->image)
+        return 0;
+
+    r = notification_set_image(n, width, height, rowstride, has_alpha != 0, bits,
+                               channels, pixels, len);
+    if (r == -EINVAL) {
+        log_warn("ignoring invalid image-data hint (%dx%d, %d ch, %d bit)",
+                 width, height, channels, bits);
+        return 0;
+    }
+    return r;   /* 0 atau -ENOMEM */
+}
+
+/* "a{sv}": urgency dan hint gambar dibaca, sisanya dilewati. */
 static int parse_hints(sd_bus_message *m, Notification *n)
 {
     int r = sd_bus_message_enter_container(m, 'a', "{sv}");
@@ -71,6 +138,15 @@ static int parse_hints(sd_bus_message *m, Notification *n)
             if (r < 0)
                 return r;
             n->urgency = (u <= URGENCY_CRITICAL) ? (Urgency)u : URGENCY_NORMAL;
+        } else if (strcmp(key, "image-data") == 0 || strcmp(key, "image_data") == 0 ||
+                   strcmp(key, "icon_data") == 0) {
+            r = parse_image_data(m, n, strcmp(key, "icon_data") == 0);
+            if (r < 0)
+                return r;
+        } else if (strcmp(key, "image-path") == 0 || strcmp(key, "image_path") == 0) {
+            r = parse_string_hint(m, n, notification_set_image_path);
+            if (r < 0)
+                return r;
         } else {
             r = sd_bus_message_skip(m, "v");
             if (r < 0)
@@ -124,6 +200,8 @@ static int method_notify(sd_bus_message *m, void *userdata, sd_bus_error *error)
     n->expire_ms   = expire_ms;
 
     uint32_t id = s->handlers.on_notify(n, s->userdata);   /* n bukan milik kita lagi */
+    if (id == 0)
+        return -ENOMEM;   /* handler gagal menyimpan: balas dengan error */
     return sd_bus_reply_method_return(m, "u", id);
 
 fail:
@@ -154,8 +232,8 @@ static int method_get_capabilities(sd_bus_message *m, void *userdata, sd_bus_err
     (void)userdata;
     (void)error;
 
-    /* Tambahkan "icon-static", "body-markup" dst. saat fiturnya sudah ada. */
-    return sd_bus_reply_method_return(m, "as", 2, "body", "actions");
+    return sd_bus_reply_method_return(m, "as", 4,
+                                      "body", "body-markup", "actions", "icon-static");
 }
 
 /* GetServerInformation() -> ssss (name, vendor, version, spec_version) */
@@ -165,7 +243,7 @@ static int method_get_server_info(sd_bus_message *m, void *userdata, sd_bus_erro
     (void)error;
 
     return sd_bus_reply_method_return(m, "ssss",
-                                      "notifd", "local", ENOTIFY_VERSION, "1.2");
+                                      "denotify", "local", ENOTIFY_VERSION, "1.2");
 }
 
 static const sd_bus_vtable notifications_vtable[] = {
@@ -288,4 +366,10 @@ int dbus_server_emit_closed(DbusServer *s, uint32_t id, CloseReason reason)
 {
     return sd_bus_emit_signal(s->bus, BUS_PATH, BUS_IFACE, "NotificationClosed",
                               "uu", id, (uint32_t)reason);
+}
+
+int dbus_server_emit_action(DbusServer *s, uint32_t id, const char *key)
+{
+    return sd_bus_emit_signal(s->bus, BUS_PATH, BUS_IFACE, "ActionInvoked",
+                              "us", id, key);
 }

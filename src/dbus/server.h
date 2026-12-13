@@ -21,7 +21,7 @@ typedef enum {
 
 typedef struct {
     /* Dipanggil untuk Notify(). Mengambil alih kepemilikan n, dan
-     * mengembalikan id yang dikirim balik ke client. */
+     * mengembalikan id (> 0) yang dikirim balik ke client, atau 0 jika gagal. */
     uint32_t (*on_notify)(Notification *n, void *userdata);
 
     /* Dipanggil untuk CloseNotification(). */
@@ -41,5 +41,6 @@ int dbus_server_process(DbusServer *s);
 
 /* Sinyal keluar. */
 int dbus_server_emit_closed(DbusServer *s, uint32_t id, CloseReason reason);
+int dbus_server_emit_action(DbusServer *s, uint32_t id, const char *key);
 
 #endif

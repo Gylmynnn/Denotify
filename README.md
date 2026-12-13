@@ -1,5 +1,7 @@
 # Denotify
 
+<img width="505" height="171" alt="image" src="https://github.com/user-attachments/assets/2429a5b0-97ce-435d-baaf-5ee9df2fc3e9" />
+
 A lightweight notification daemon for Wayland, written in C. It implements the
 `org.freedesktop.Notifications` D-Bus interface and draws notifications with
 cairo/Pango on a `wlr-layer-shell` surface, so it works on compositors such as
